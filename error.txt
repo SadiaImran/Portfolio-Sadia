@@ -1,0 +1,165 @@
+Here is the complete recap of everything we covered—your problem statement, all the bugs/errors identified across your notes, what we tried, and clean copy-pasteable code (Worker.h, Worker.cpp, and MAF.cpp).
+1. Problem & Error Summary
+ * Symptom: In a multithreaded QtWidgets C++ application built in NetBeans (dorun.sh), sending CSV data works when pressing Stop/running on empty values like ',,,,,,' and non-empty values like '1,2,3,4,5', but pressing Stop (especially with real data like '1,2,3,4,5') triggers Segmentation fault (core dumped) (exit code 139, SIGSEGV).
+ * Why real data ('1,2,3,4,5') differs from empty CSV (',,,,,,'): Non-empty values execute parsing, buffer/field population, or socket/send code paths that empty values may skip or handle differently, and timing/interleaving around Stop exposes invalid pointers, unallocated buffers, or thread-teardown races.
+2. Root Causes & Bugs Found in Your Code
+ * Parenting QThread to this (MAF): workerthread = new QThread(this); gives the thread a parent living in the UI thread, which conflicts with moveToThread and deleteLater lifecycle management.
+ * Thread teardown & pointer race on Stop: Calling worker->stop(), workerthread->quit(), and workerthread->wait() alongside deleteLater connections and setting worker / workerthread to nullptr can race with finished / deleteLater / on_worker_finished.
+ * Uninitialized char *msgstr with strcpy: Declaring char *msgstr; without allocating memory (new char[...]) and calling strcpy(msgstr, form_fields_data) causes a direct SIGSEGV if msgstr is uninitialized or null.
+ * workerMessage lifetime / null dereference in the loop: Deleting and nulling workerMessage at the end of a loop iteration without re-allocating it before the next insertField(...) / send(...) call (or touching it while another thread resets/deletes it) causes null or dangling pointer dereferences.
+3. What We Tried So Far
+ * Attempt 1: General worker-thread stop flag (std::atomic<bool> / QAtomicInt), waiting cleanly with quit()/wait(), protecting shared data/UI updates with QMutexLocker or signals/slots, and checking backtraces via GDB / AddressSanitizer.
+ * Attempt 2: Removing this from new QThread(), adding std::atomic<bool> m_stop in Worker, and moving nullptr assignment into on_worker_finished().
+ * Attempt 3: Keeping if (worker != nullptr) worker->stop(); and if (workerthread != nullptr) { workerthread->quit(); workerthread->wait(); } inside the else if ("Stop") branch—still hit the same Segmentation fault on dorun.sh line 50 because the crash is triggered inside the Worker::process() loop (strcpy / workerMessage / socket send) or object lifetime.
+4. Clean Copy-Pasteable Code
+Adjust class/method/member names (MAF, Worker, m_saveBtn, MessageSocket, workerMessage, m_formData, insertField, reset) to match your exact headers.
+Worker.h
+#ifndef WORKER_H
+#define WORKER_H
+
+#include <QObject>
+#include <QStringList>
+#include <atomic>
+
+// Forward declare your message & socket types if needed
+class WorkerMessage;
+class MessageSocketType;
+
+class Worker : public QObject {
+    Q_OBJECT
+
+public:
+    explicit Worker(const QStringList& dataToProcess, const QString& mode, QObject* parent = nullptr);
+    ~Worker() override;
+
+    void stop(); // Safe to call from UI thread (sets atomic flag only)
+
+public slots:
+    void process();
+
+signals:
+    void finished();
+    void statusUpdated(const QString& status);
+
+private:
+    QStringList m_dataToProcess;
+    QString m_mode;
+    std::atomic<bool> m_stop{false};
+};
+
+#endif // WORKER_H
+
+Worker.cpp
+#include "Worker.h"
+#include <QByteArray>
+#include <QDebug>
+#include <QThread>
+#include <iostream>
+
+Worker::Worker(const QStringList& dataToProcess, const QString& mode, QObject* parent)
+    : QObject(parent),
+      m_dataToProcess(dataToProcess),
+      m_mode(mode) {}
+
+Worker::~Worker() = default;
+
+void Worker::stop() {
+    // Only set atomic flag; never call quit()/wait() or delete objects from here
+    m_stop.store(true, std::memory_order_release);
+}
+
+void Worker::process() {
+    m_stop.store(false, std::memory_order_release);
+
+    while (!m_stop.load(std::memory_order_acquire)) {
+        qDebug() << "Worker loop iteration start, mode:" << m_mode;
+
+        // Build payload safely with QByteArray instead of unallocated char* + strcpy
+        QByteArray formFields;
+        // Example: populate formFields from m_dataToProcess or m_formData
+        // m_formData.buf8(formFields);
+        formFields = m_dataToProcess.join(",").toUtf8();
+
+        // Allocate fresh message per iteration if deleting at the end of the iteration
+        auto* msg = new WorkerMessage(); // replace with your actual class/constructor
+        msg->insertField(formFields.constData());
+
+        int sent = 0;
+        if (MessageSocket != nullptr) {
+            sent = MessageSocket->send(msg);
+        }
+
+        if (sent > 0) {
+            std::cout << "Sent bytes: " << sent << std::endl;
+        } else {
+            msg->reset();
+        }
+
+        delete msg;
+        msg = nullptr;
+
+        // Sleep in small chunks or check m_stop so Stop reacts quickly
+        for (int i = 0; i < 10 && !m_stop.load(std::memory_order_acquire); ++i) {
+            QThread::msleep(10);
+        }
+    }
+
+    qDebug() << "Worker loop exited cleanly";
+    emit finished();
+}
+
+MAF.cpp (Relevant onSave and on_worker_finished parts)
+// In MAF header, initialize members in constructor:
+// QThread* workerthread = nullptr;
+// Worker* worker = nullptr;
+
+void MAF::onSave() {
+    if (m_saveBtn->text() == "Submit") {
+        m_saveBtn->setText("Stop");
+
+        QStringList dataList;
+        // dataList << m_as->text() ...;
+        QStringList dataToProcess = dataList; // or dataList.join(...) per your type
+
+        // No 'this' parent on workerthread
+        workerthread = new QThread();
+        worker = new Worker(dataToProcess, "1");
+        worker->moveToThread(workerthread);
+
+        connect(workerthread, &QThread::started, worker, &Worker::process);
+        connect(worker, &Worker::finished, workerthread, &QThread::quit);
+        connect(worker, &Worker::finished, worker, &QObject::deleteLater);
+        connect(workerthread, &QThread::finished, workerthread, &QObject::deleteLater);
+        connect(worker, &Worker::finished, this, &MAF::on_worker_finished);
+
+        workerthread->start();
+    } else if (m_saveBtn->text() == "Stop") {
+        if (worker != nullptr) {
+            worker->stop();
+        }
+        if (workerthread != nullptr) {
+            workerthread->quit();
+            workerthread->wait();
+        }
+        worker = nullptr;
+        workerthread = nullptr;
+        m_saveBtn->setText("Submit");
+    }
+}
+
+void MAF::on_worker_finished() {
+    worker = nullptr;
+    workerthread = nullptr;
+    m_saveBtn->setText("Submit");
+}
+
+5. How to Get the Exact Crash Line If It Still Happens
+ * Build with debug symbols (-g) in NetBeans (Debug configuration).
+ * Run from terminal with gdb:
+   gdb ./dist/Debug/GNU-Linux/your_binary
+run
+# Reproduce the crash by clicking Stop with '1,2,3,4,5'
+bt
+
+ * Look at the top frames of bt (backtrace) to see the exact .cpp file and line number where SIGSEGV occurs.
+If you paste the bt output or your actual WorkerMessage / MessageSocket->send lines, I can pinpoint the exact line.
