@@ -163,3 +163,21 @@ bt
 
  * Look at the top frames of bt (backtrace) to see the exact .cpp file and line number where SIGSEGV occurs.
 If you paste the bt output or your actual WorkerMessage / MessageSocket->send lines, I can pinpoint the exact line.
+make CONF=Debug clean   make CONF=Debug
+valgrind --track-origins=yes --leak-check=full
+./dist/Debug/GNU-Linux/Noise_EST
+
+HEAP Summary: in use at exit 255,474 bytes in
+6,654 blocks total heap usage: 9,088
+allocs, 2,434 frees, 557,977 bytes allocated
+
+288 bytes in 1 blocks are possibly lost in loss record 18 of 32
+at 0x4849464: calloc (vg_replace_malloc.c:1328)
+by 0x40167F2: UnknownInlinedFun (nlib-malloc.h:41)
+by 0x40167F2: allocate_dtv (dl-tls.c:315)
+by 0x4017211: _dl_allocate_tls (dl-tls.c:634)
+by 0x58E64C4: pthread_create@@GLIBC_2.34 (in
+/usr/lib64/libc.so.6)
+by 0x4205A8: main (main.cpp:397)
+
+int thread_error = pthread_create(     )
