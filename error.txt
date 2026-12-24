@@ -1,98 +1,52 @@
-Got it—here is the reconstructed English handoff with your handwritten code (transcribed from your two images) instead of my replacement C++ implementation, so you can paste it straight into another AI for review and optimization.
-Context & Problem Statement for Another AI
-I am reviewing and optimizing a C++ radar Line-of-Sight (LOS) module based on my handwritten draft below.
- * What the code is trying to do:
-   * Configure radar parameters (RdrID, RdrLat, RdrLon, RdrMaxRange, AntennaHgt).
-   * Run RadarLOS(Height, HgtType, Angle, TrackAngle, 180) using a bearing formula (450 - (atan2(y, x) * 180 / 3.1415)) % 360 (note: in the draft 180 is also shown as a parameter alongside TrackAngle).
-   * Clear LOSPointsVector and LOSPointsXYInReqRange, convert radar elevation from meters to feet and add antenna height, and compute ray-marching points across 0..359 degrees (mapped to indexDegreeY = 90 - indexDegree / normalized) up to RadarCoverage.
-   * Compute elevation/target angles for HgtType == 1 (AMSL) and HgtType == 2 (AGL), set isInCoverage, and copy localLOSPointsVector into LOSPointsVector.
- * Specific questions to answer about this code:
-   * Why is it compute-heavy, and how can I cut CPU cost using precomputation, struct/vector layout, binary search, or reversing/caching without breaking accuracy?
-   * What bugs/typos exist in my formulas, types, and control flow (e.g., 22.0/7.0, atan((...) / coveredDistanceKM * 3280) precedence, BeamPenetrationHeight parentheses, localLOSPointsVector(360) storing only one PointsArray per degree, and early break inside the while loop)?
-   * How should RadarLOS handle track-level parameters when radar height/position is set separately?
-Transcribed Code (From Handwritten Notes)
-(Note: transcribed directly from the two pages; // ... marks any unreadable/ambiguous handwriting.)
-// Note: timer snippet on page 1 was written separately for another task, not part of LOS:
-// tm systemTime; systemTime.tm_sec % 10 == 0;
 
-RCI* TrackLOS = new ...; // TrackLOS->SetRadarParameters(RdrID, RdrLat, RdrLon, RdrMaxRange, AntennaHgt);
-// IsTrackInRadarLOS(TrackLOS->TrackHeight, TrackLOS->HgtType, Angle, TrackAngle, 180)
+Data Race
+ * Read of size 4 at 0x7b8c00000000 by main thread:
+   #0 main foo main.cpp:426
+   Prev write of size 4 at same addr by Thread T2:
+   #0 main.cpp:115 -> com->ProcessCompleted = 0;
+   As if synchronized via sleep:
+   #0 sleep <null>
+   #1 main main.cpp:449
+   Location is heap block of size 6256 at same address allocated by main thread:
+   #0 operator new(unsigned long) <null> (libtsan.so...)
+   #1 main main.cpp:391 -> Communicators* com = new Communicators();
+   Thread T2 (tid=8509, finished) created by main thread at:
+   #0 pthread_create <null> (libtsan.so...)
+   #1 main main.cpp:430 -> pthread_create(..., ..., (void*)com);
+   SUMMARY: ThreadSanitizer: data race main.cpp:426 in main
+   (note: if (com->ProcessCompleted == 1))
+ * Data Race
+   write of size 8 at 0x7b040000a570 by Thread T3:
+   #0 free <null> (libtsan.so...) | #1 tzset_internal <null> (libc...)
+   #2 CheckValuesComputed(int) main.cpp:79 -> tm ltm = localtime(&now);
+   #3 NoiseThread(void) main.cpp:125 -> CheckValuesComputed(i);
+   Previous write of size 8 at same address by Thread T2:
+   #0 malloc <null> | #1 __GI___strdup <null>
+   #2 ReadDataFile::Datafile::getFolderName Datafile.h:201 -> tm ltm = localtime(&now);
+   #3 " :: " : checkfile(int, int) Datafile.h:81 -> getFolderName
+   #4 NoiseThread(void) main.cpp:135 -> call checkfile
+   Thread T3 (tid=19264, running) created by main thread at:
+   #0 pthread_create <null> | #1 main main.cpp:430 -> pthread_create (NoiseThread, (void*)com)
+   Thread T2 (tid=8509, finished) created by main thread at:
+   same as T3
+   SUMMARY: data race in free
 
-// Bearing formula noted on page 1:
-// (450 - (atan2(y, x) * 180 / 3.1415)) % 360
 
-RadarLOS(Height, HgtType, Angle, TrackAngle, 180) {
-    LOSPointsVector.clear();
-    LOSPointsXYInReqRange.clear();
-
-    // convert RadarElevation from meter to feet. // add RadarAntennaHeight for Total.
-    typedef array<double, 2> PointsArray;
-    vector<PointsArray> localLOSPointsVector(360);
-    // localLOSPointsXYInReqRange(360);
-
-    #pragma omp parallel for
-    for (int indexDegree = 0; indexDegree < 360; indexDegree++) {
-        int indexDegreeY = 90 - indexDegree; // normalizeAngle(indexDegreeY), indexDegreeY
-        if (!IsAngleInRequiredLOSRange(indexDegreeY, AngleTemp, AngleRange)) continue;
-
-        double DistanceInMeters = 1852; // 1NM = 1852 meter ; distanceInKM = */1000 ??;
-        DistanceInNM;
-        Heading = indexDegree * ((22.0 / 7.0) / 180.0); // in Radians
-
-        distanceCoveredX;
-        distanceCoveredY;
-        Hgt = 0.0;
-        calculatedLat;
-        calculatedLon;
-        offsetPointElevation;
-        CalcElevAngle = 0.0;
-        TargetAngle = 0.0;
-        ElevAngle = -1;
-
-        bool isInCoverage = true;
-        // PointsArray localLatLonValues; PointsArray localXYValues;
-
-        while (CoveredDistanceInKM <= RadarCoverage) {
-            Hgt = 0.0; // find on convert distance in NM from KM;
-
-            BeamPenetrationHeight = ((coveredDistanceInNM / 1.23) - sqrt(RadarElevationTotal)) * (atan(CEM / 1.23));
-            // (coveredDistanceInNM / 1.23) - sqrt(RadarElevationTotal)) ...
-
-            distanceCoveredX = coveredDistanceInNM * cos(Heading);
-            distanceCoveredY = coveredDistanceInNM * sin(Heading);
-
-            // convert to calcLatLon(distanceCoveredX, Y, ...);
-            OffsetPointElevation = dtms.getElevation(CalculatedLat, CalculatedLon);
-            // * 3.28;
-            CalcElevAngle = atan((ObserverPointElevation - BeamPenetrationHeight) / coveredDistanceInKM * 3280);
-
-            if (HgtType == 1) { // AMSL
-                TargetAngle = atan((PlannedElevation - OffsetPointElevation - BeamPenetrationHeight) / (coveredDistanceInKM * 3280));
-            } else if (HgtType == 2) { // AGL
-                TargetAngle = atan((PlannedElevation + OffsetPointElevation - BeamPenetrationHeight) / (coveredDistanceInKM * 3280));
-            }
-
-            if (CalcElevAngle > ElevAngle) {
-                ElevAngle = CalcElevAngle;
-            }
-            if (TargetAngle >= ElevAngle) {
-                isInCoverage = true;
-            } else {
-                isInCoverage = false;
-                break;
-            }
-
-            localLatLonValues[0] = CalculatedLat;
-            localLatLonValues[1] = CalculatedLon;
-
-            localLOSPointsVector[indexDegree] = localLatLonValues;
-            localXYValues[0] = distanceCoveredX;
-            localXYValues[1] = distanceCoveredY;
-
-            localLOSPointsXYInReqRange[indexDegree] = localXYValues;
-        }
-    }
-
-    // move localLOSPointsVector to LOSPointVector
-}
-
+ * same as 2 but with summary
+   data race in localtime
+ * data race
+   in datafile constructor which is empty it is then saying
+   #1 Techsoft::matrix<double>::matrix() Matrix.h:378
+   #0 Techsoft::matrix<double>::allocator<Techsoft::matrix<double>::AllocType, unsigned long, unsigned long> Matrix.h:496;
+   Location is global 'Techsoft::matrix<double>::allocator<Techsoft::matrix<double>::AllocType, unsigned long, unsigned long>::instCount' of size 4 at 0x000000936128)
+   Thread T3 created by main thread at:
+   #0 pthread_create <null>
+   #1 main.cpp:430
+   SUMMARY: Matrix.h:496 in Techsoft ...
+#5 data race on Matrix.h:498
+#6 data race on Matrix.h:500
+#7 Matrix.h:504
+#8 Matrix.h:779
+#9 valarray:595
+#10 Matrix.h:395
+#11 Matrix2.h:395
